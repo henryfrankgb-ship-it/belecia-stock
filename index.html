@@ -589,6 +589,22 @@ function pantallaLogin(msg){$("#kpis").hidden=true;document.querySelector("nav.t
       else if(e.code!=="auth/popup-closed-by-user"&&e.code!=="auth/cancelled-popup-request")$("#lErr").textContent="No se pudo iniciar sesión. Inténtalo de nuevo."}}}
 function sinAcceso(u){pantallaLogin(`La cuenta <b>${esc(u.email)}</b> no tiene acceso a este inventario.`);
   $("#view .login").insertAdjacentHTML("beforeend",`<p><button type="button" class="btn" id="gOut">Usar otra cuenta</button></p>`);$("#gOut").onclick=()=>S.auth.signOut()}
+/* ---------- vitrina (web pública) ----------
+   La web lee SOLO el documento publico/catalogo. Aquí va únicamente lo que ve la clienta:
+   nunca correos, notas, ventas, clientes ni cantidades (solo si queda 1). */
+function vitrina(){const st=stockMap();
+  return [...S.prods.values()].filter(p=>p.activo!==false).sort((a,b)=>(a.orden??999)-(b.orden??999)||(a.code<b.code?-1:1)).map(p=>{
+    const q=st[p.code]||{},hay=SIZES.filter(t=>q[t]>0),con=hay.filter(t=>t!=="ST"),pr=Number(p.precio);
+    return hay.length?{codigo:p.code,nombre:p.nombre||p.cat||p.code,color:p.color||"",categoria:p.cat||"Otros",precio:pr>0?pr:null,tallas:con,ultimas:con.filter(t=>q[t]===1)}:null}).filter(Boolean)}
+let vitTimer,vitUltima=null,vitAviso=false;
+function publicarVitrina(){clearTimeout(vitTimer);vitTimer=setTimeout(async()=>{
+  // Solo con datos confirmados por Firebase: sin internet la lista llega vacía y borraría la web.
+  if(!S.db||!S.okP||!S.okM)return;
+  const doc=S.db.doc("publico/catalogo"),json=JSON.stringify(vitrina());
+  try{if(vitUltima===null){const d=await doc.get({source:"server"});vitUltima=d.exists?d.data().json:""}
+    if(json===vitUltima)return;
+    await doc.set({json,actualizado:Date.now()});vitUltima=json;vitAviso=false}
+  catch(e){console.warn("vitrina",e);if(!vitAviso){vitAviso=true;toast("Guardado, pero la web no se actualizó.")}}},800)}
 let unsubs=[];
 function iniciar(u){
   S.me=u.email;S.meName=u.displayName||u.email.split("@")[0];
@@ -596,13 +612,15 @@ function iniciar(u){
   $("#userbar").hidden=false;$("#userbar").innerHTML=`${u.photoURL?`<img src="${esc(u.photoURL)}" alt="" referrerpolicy="no-referrer">`:""}<span>${esc(S.meName)}</span>`;
   $("#view").innerHTML=`<div class="empty"><h2>Cargando inventario…</h2></div>`;
   let negado=false;const fail=e=>{if(e?.code==="permission-denied"&&!negado){negado=true;unsubs.forEach(f=>f());unsubs=[];S.db=null;sinAcceso(u)}else console.warn(e)};
-  unsubs.push(S.db.collection("productos").onSnapshot(snap=>{S.prods=new Map(snap.docs.map(d=>[d.id,{...d.data(),code:d.id}]));S.loadedP=true;render()},fail));
-  unsubs.push(S.db.collection("movimientos").onSnapshot(snap=>{S.movs=snap.docs.map(d=>({...d.data(),id:d.id}));S.loadedM=true;render()},fail));
+  unsubs.push(S.db.collection("productos").onSnapshot({includeMetadataChanges:true},snap=>{S.okP=!snap.metadata.fromCache&&!snap.metadata.hasPendingWrites;
+    if(!S.loadedP||snap.docChanges().length){S.prods=new Map(snap.docs.map(d=>[d.id,{...d.data(),code:d.id}]));S.loadedP=true;render()}publicarVitrina()},fail));
+  unsubs.push(S.db.collection("movimientos").onSnapshot({includeMetadataChanges:true},snap=>{S.okM=!snap.metadata.fromCache&&!snap.metadata.hasPendingWrites;
+    if(!S.loadedM||snap.docChanges().length){S.movs=snap.docs.map(d=>({...d.data(),id:d.id}));S.loadedM=true;render()}publicarVitrina()},fail));
 }
 (function(){
   firebase.initializeApp(firebaseConfig);S.auth=firebase.auth();const fs=firebase.firestore();
   S.auth.getRedirectResult().catch(()=>{});
-  S.auth.onAuthStateChanged(u=>{unsubs.forEach(f=>f());unsubs=[];S.prods=new Map();S.movs=[];S.loadedP=S.loadedM=false;
+  S.auth.onAuthStateChanged(u=>{unsubs.forEach(f=>f());unsubs=[];S.prods=new Map();S.movs=[];S.loadedP=S.loadedM=S.okP=S.okM=false;clearTimeout(vitTimer);vitUltima=null;
     if(!u){S.db=null;pantallaLogin();return}S.db=fs;iniciar(u)});
 })();
 })();
